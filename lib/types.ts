@@ -2,7 +2,26 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type UserRole = 'client' | 'admin';
 
-export type BillingCycle = 'monthly' | 'yearly';
+export type BillingCycle = 'monthly' | 'yearly' | 'lifetime';
+
+export interface ErpPlansSetting {
+  monthlyPrice: number;
+  yearlyPrice: number;
+  lifetimePrice: number;
+  monthlyEnabled: boolean;
+  yearlyEnabled: boolean;
+  lifetimeEnabled: boolean;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_ERP_PLANS: ErpPlansSetting = {
+  monthlyPrice: 1500,
+  yearlyPrice: 15000,
+  lifetimePrice: 45000,
+  monthlyEnabled: true,
+  yearlyEnabled: true,
+  lifetimeEnabled: true,
+};
 
 export type SubscriptionStatus = 'active' | 'due' | 'pending_verification';
 
@@ -322,7 +341,9 @@ export function calculateExtendedDueDate(
 ): Date {
   const base = currentDue ? currentDue.toDate() : new Date();
   const anchor = base.getTime() < Date.now() ? new Date() : new Date(base.getTime());
-  if (cycle === 'yearly') {
+  if (cycle === 'lifetime') {
+    anchor.setFullYear(anchor.getFullYear() + 100);
+  } else if (cycle === 'yearly') {
     anchor.setFullYear(anchor.getFullYear() + 1);
   } else {
     const targetMonth = anchor.getMonth() + 1;

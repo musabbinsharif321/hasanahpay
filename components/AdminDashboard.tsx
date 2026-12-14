@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Building2,
@@ -17,10 +17,12 @@ import {
   RotateCcw,
   Save,
   Settings,
+  Smartphone,
   Trash2,
   Users,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
 import {
@@ -43,6 +45,7 @@ import {
 import { generateUniqueClientCode } from '@/lib/clientCode';
 import {
   calculateExtendedDueDate,
+  DEFAULT_ERP_PLANS,
   DEFAULT_PAYMENT_ACCOUNTS,
   formatBDT,
   formatTimestampDate,
@@ -50,6 +53,7 @@ import {
   normalizePaymentAccounts,
   type BankAccountDetails,
   type BillingCycle,
+  type ErpPlansSetting,
   type Invoice,
   type Payment,
   type PaymentAccountsSetting,
@@ -77,6 +81,15 @@ import { useToast } from './ToastProvider';
 type AdminTab = 'approvals' | 'clients' | 'settings';
 type AddSheetMode = 'new_client' | 'assign_service';
 
+interface SmsInboxItem {
+  id: string;
+  trxId: string;
+  amount: number;
+  method?: string;
+  senderNumber?: string;
+  rawMessage?: string;
+}
+
 export function AdminDashboard({ userProfile }: { userProfile: UserProfile }) {
   const { showToast } = useToast();
   const [activeTab, setActiveTab] = useState<AdminTab>('approvals');
@@ -84,8 +97,14 @@ export function AdminDashboard({ userProfile }: { userProfile: UserProfile }) {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [smsInboxList, setSmsInboxList] = useState<SmsInboxItem[]>([]);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const autoApprovingRef = useRef<Set<string>>(new Set());
   const [accountsForm, setAccountsForm] =
     useState<PaymentAccountsSetting>(DEFAULT_PAYMENT_ACCOUNTS);
+  const [erpPlansForm, setErpPlansForm] =
+    useState<ErpPlansSetting>(DEFAULT_ERP_PLANS);
+  const [savingErpPlans, setSavingErpPlans] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
 
   const [processingPaymentId, setProcessingPaymentId] = useState<string | null>(null);
@@ -281,12 +300,44 @@ const DEFAULT_AGREEMENT_TEMPLATE = `1. Service Scope: Hasanah Tech Solutions wil
       }
     );
 
+    const unsubErpPlans = onSnapshot(
+      doc(db, 'settings', 'erpPlans'),
+      (snap) => {
+        if (snap.exists()) {
+          const d = snap.data() as Partial<ErpPlansSetting>;
+          setErpPlansForm({
+            monthlyPrice: Number(d.monthlyPrice) || DEFAULT_ERP_PLANS.monthlyPrice,
+            yearlyPrice: Number(d.yearlyPrice) || DEFAULT_ERP_PLANS.yearlyPrice,
+            lifetimePrice: Number(d.lifetimePrice) || DEFAULT_ERP_PLANS.lifetimePrice,
+            monthlyEnabled: d.monthlyEnabled ?? true,
+            yearlyEnabled: d.yearlyEnabled ?? true,
+            lifetimeEnabled: d.lifetimeEnabled ?? true,
+          });
+        }
+      },
+      () => {}
+    );
+
+    const unsubSmsInbox = onSnapshot(
+      collection(db, 'smsInbox'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<SmsInboxItem, 'id'>),
+        }));
+        setSmsInboxList(list);
+      },
+      () => {}
+    );
+
     return () => {
       unsubUsers();
       unsubSubs();
       unsubPayments();
       unsubInvoices();
       unsubSettings();
+      unsubErpPlans();
+      unsubSmsInbox();
     };
   }, []);
 
@@ -425,6 +476,29 @@ Agency Support Contact:
     }
   };
 
+  useEffect(() => {
+    if (processingPaymentId || pendingPayments.length === 0 || smsInboxList.length === 0) {
+      return;
+    }
+
+    const match = pendingPayments.find((payment) => {
+      if (autoApprovingRef.current.has(payment.id)) return false;
+      const pTrx = (payment.trxId || '').trim().toUpperCase();
+      if (!pTrx) return false;
+      return smsInboxList.some(
+        (sms) =>
+          (sms.trxId || sms.id || '').trim().toUpperCase() === pTrx &&
+          Number(sms.amount) >= Number(payment.amount)
+      );
+    });
+
+    if (match) {
+      autoApprovingRef.current.add(match.id);
+      showToast(`Auto-verified via SMS! (${match.trxId})`, 'success');
+      void handleApprovePayment(match);
+    }
+  }, [pendingPayments, smsInboxList, processingPaymentId]);
+
   const handleRejectPayment = async (payment: Payment) => {
     if (processingPaymentId) return;
     setProcessingPaymentId(payment.id);
@@ -454,6 +528,29 @@ Agency Support Contact:
       setProcessingPaymentId(null);
     }
   };
+
+  useEffect(() => {
+    if (processingPaymentId || pendingPayments.length === 0 || smsInboxList.length === 0) {
+      return;
+    }
+
+    const match = pendingPayments.find((payment) => {
+      if (autoApprovingRef.current.has(payment.id)) return false;
+      const pTrx = (payment.trxId || '').trim().toUpperCase();
+      if (!pTrx) return false;
+      return smsInboxList.some(
+        (sms) =>
+          (sms.trxId || sms.id || '').trim().toUpperCase() === pTrx &&
+          Number(sms.amount) >= Number(payment.amount)
+      );
+    });
+
+    if (match) {
+      autoApprovingRef.current.add(match.id);
+      showToast(`Auto-verified via SMS! (${match.trxId})`, 'success');
+      void handleApprovePayment(match);
+    }
+  }, [pendingPayments, smsInboxList, processingPaymentId]);
 
   const handleUpdateBankField = (
     index: number,
@@ -503,6 +600,29 @@ Agency Support Contact:
   const handleLoadOfficialDefaults = () => {
     setAccountsForm(DEFAULT_PAYMENT_ACCOUNTS);
     showToast('Loaded official Hasanah Tech details. Tap Save to apply.', 'info');
+  };
+
+  const handleSaveErpPlans = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingErpPlans) return;
+    setSavingErpPlans(true);
+    try {
+      await setDoc(doc(db, 'settings', 'erpPlans'), {
+        monthlyPrice: Math.max(1, Number(erpPlansForm.monthlyPrice) || 1500),
+        yearlyPrice: Math.max(1, Number(erpPlansForm.yearlyPrice) || 15000),
+        lifetimePrice: Math.max(1, Number(erpPlansForm.lifetimePrice) || 45000),
+        monthlyEnabled: Boolean(erpPlansForm.monthlyEnabled),
+        yearlyEnabled: Boolean(erpPlansForm.yearlyEnabled),
+        lifetimeEnabled: Boolean(erpPlansForm.lifetimeEnabled),
+        updatedAt: serverTimestamp(),
+      });
+      showToast('ERP Subscription Plans saved!', 'success');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to save ERP subscription plans.', 'error');
+    } finally {
+      setSavingErpPlans(false);
+    }
   };
 
   const handleSavePaymentAccounts = async (e: React.FormEvent) => {
@@ -746,6 +866,28 @@ Agency Support Contact:
       showToast(`Marked as ${nextStatus === 'active' ? 'Active' : 'Due'}`, 'info');
     } catch {
       showToast('Failed to update subscription status.', 'error');
+    }
+  };
+
+  const handleApprovePendingSub = async (sub: Subscription) => {
+    const pendingPay = pendingPayments.find((p) => p.subscriptionId === sub.id);
+    if (pendingPay) {
+      await handleApprovePayment(pendingPay);
+      return;
+    }
+    try {
+      const nextDue = calculateExtendedDueDate(
+        sub.nextDueDate ?? null,
+        sub.billingCycle ?? 'monthly'
+      );
+      await updateDoc(doc(db, 'subscriptions', sub.id), {
+        status: 'active',
+        nextDueDate: Timestamp.fromDate(nextDue),
+      });
+      showToast(`${sub.clientName} — Subscription approved & activated!`, 'success');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to approve subscription.', 'error');
     }
   };
 
@@ -1346,6 +1488,17 @@ Agency Support Contact:
                                     >
                                       <SubscriptionStatusIndicator status={sub.status} />
                                     </button>
+                                    {sub.status === 'pending_verification' && (
+                                      <button
+                                        type="button"
+                                        disabled={!!processingPaymentId}
+                                        onClick={() => handleApprovePendingSub(sub)}
+                                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                      >
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        <span>Approve</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               ))
@@ -1362,6 +1515,143 @@ Agency Support Contact:
             {/* Tab 3: Settings (Full Admin Control of MFS, Multi-Bank Accounts & Contact Info) */}
             {activeTab === 'settings' && (
               <div className="mt-5 space-y-5">
+                {/* Auto-Verify SMS Webhook Card */}
+                <div className="rounded-3xl border border-emerald-200/80 bg-white p-5 dark:border-emerald-500/20 dark:bg-[#0B162B]">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                        <Zap className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          Auto-Verify SMS Webhook (Android OTP/SMS Sender)
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Point your Android SMS/OTP forwarder app to this URL. Matching bKash, Nagad, Rocket &amp; Upay TrxIDs auto-approve!
+                        </p>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                      <Smartphone className="h-3.5 w-3.5" />
+                      {smsInboxList.length} SMS Received
+                    </span>
+                  </div>
+
+                  <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <input
+                      type="text"
+                      readOnly
+                      value={`${typeof window !== 'undefined' ? window.location.origin : 'https://hasanahpay.vercel.app'}/api/sms-verify?secret=hts_sms_verify_2026`}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 font-mono text-xs text-slate-800 outline-none dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const url = `${window.location.origin}/api/sms-verify?secret=hts_sms_verify_2026`;
+                        try {
+                          await navigator.clipboard.writeText(url);
+                          setCopiedWebhook(true);
+                          showToast('Webhook URL copied!', 'success');
+                          window.setTimeout(() => setCopiedWebhook(false), 1800);
+                        } catch {
+                          showToast('Copy failed', 'error');
+                        }
+                      }}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                    >
+                      {copiedWebhook ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                      {copiedWebhook ? 'Copied' : 'Copy URL'}
+                    </button>
+                  </div>
+
+                  <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Supports <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-white/10">POST</code> (JSON <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-white/10">{`{"message":"...", "sender":"..."}`}</code> or Form) and <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-white/10">GET</code> (<code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-white/10">&amp;message=...</code>).
+                  </p>
+                </div>
+
+                {/* ERP Subscription Plans Pricing Card */}
+                <form
+                  onSubmit={handleSaveErpPlans}
+                  className="rounded-3xl border border-amber-200/80 bg-white p-5 dark:border-amber-500/20 dark:bg-[#0B162B]"
+                >
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h2 className="text-base font-bold text-[#0B2447] dark:text-white">
+                        HTS GHOR ERP — Subscription Plans Pricing
+                      </h2>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        Manage Monthly, Yearly &amp; Lifetime plan prices shown inside the ERP Subscription page.
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingErpPlans}
+                      className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 text-xs font-bold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      {savingErpPlans ? 'Saving...' : 'Save Plan Prices'}
+                    </button>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Monthly Plan (৳)</span>
+                        <input
+                          type="checkbox"
+                          checked={erpPlansForm.monthlyEnabled}
+                          onChange={(e) => setErpPlansForm((p) => ({ ...p, monthlyEnabled: e.target.checked }))}
+                          className="h-4 w-4 accent-amber-600"
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        value={erpPlansForm.monthlyPrice}
+                        onChange={(e) => setErpPlansForm((p) => ({ ...p, monthlyPrice: Number(e.target.value) }))}
+                        className="mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-900 focus:border-amber-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Yearly Plan (৳)</span>
+                        <input
+                          type="checkbox"
+                          checked={erpPlansForm.yearlyEnabled}
+                          onChange={(e) => setErpPlansForm((p) => ({ ...p, yearlyEnabled: e.target.checked }))}
+                          className="h-4 w-4 accent-amber-600"
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        value={erpPlansForm.yearlyPrice}
+                        onChange={(e) => setErpPlansForm((p) => ({ ...p, yearlyPrice: Number(e.target.value) }))}
+                        className="mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-900 focus:border-amber-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Lifetime Plan (৳)</span>
+                        <input
+                          type="checkbox"
+                          checked={erpPlansForm.lifetimeEnabled}
+                          onChange={(e) => setErpPlansForm((p) => ({ ...p, lifetimeEnabled: e.target.checked }))}
+                          className="h-4 w-4 accent-amber-600"
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        min={1}
+                        value={erpPlansForm.lifetimePrice}
+                        onChange={(e) => setErpPlansForm((p) => ({ ...p, lifetimePrice: Number(e.target.value) }))}
+                        className="mt-2 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm font-bold text-slate-900 focus:border-amber-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                </form>
+
                 <form onSubmit={handleSavePaymentAccounts} className="space-y-5">
                   {/* Top Card: Quick Actions & Header */}
                   <div className="rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B162B]">
@@ -2011,6 +2301,7 @@ Agency Support Contact:
                         >
                           <option value="monthly">Monthly</option>
                           <option value="yearly">Yearly</option>
+                          <option value="lifetime">Lifetime</option>
                         </select>
                       </div>
                     </div>

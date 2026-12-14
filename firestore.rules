@@ -72,7 +72,7 @@ service cloud.firestore {
         data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120 &&
         data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 150 &&
         (data.amount is int || data.amount is float) && data.amount > 0 && data.amount <= 10000000 &&
-        data.billingCycle in ['monthly', 'yearly'] &&
+        data.billingCycle in ['monthly', 'yearly', 'lifetime'] &&
         data.nextDueDate is timestamp &&
         data.status in ['active', 'due', 'pending_verification'] &&
         (!('details' in data) || (data.details is string && data.details.size() <= 4000)) &&
@@ -218,14 +218,20 @@ service cloud.firestore {
 
     // 2. Subscriptions
     match /subscriptions/{subscriptionId} {
-      allow get: if isValidId(subscriptionId) && isSignedIn() && (existing().clientId == request.auth.uid || isAdmin());
+      allow get: if isValidId(subscriptionId) && isSignedIn() && (resource == null || existing().clientId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.clientId == request.auth.uid || isAdmin());
       allow create: if isValidId(subscriptionId) &&
-        isAdmin() &&
-        isValidSubscription(incoming(), subscriptionId) &&
-        (
-          exists(/databases/$(database)/documents/users/$(incoming().clientId)) ||
-          existsAfter(/databases/$(database)/documents/users/$(incoming().clientId))
+        isValidSubscription(incoming(), subscriptionId) && (
+          (
+            isAdmin() && (
+              exists(/databases/$(database)/documents/users/$(incoming().clientId)) ||
+              existsAfter(/databases/$(database)/documents/users/$(incoming().clientId))
+            )
+          ) || (
+            isSignedIn() &&
+            incoming().clientId == request.auth.uid &&
+            incoming().status == 'pending_verification'
+          )
         );
       allow update: if isValidId(subscriptionId) &&
         isSignedIn() &&
@@ -234,9 +240,8 @@ service cloud.firestore {
         incoming().clientId == existing().clientId && (
           isAdmin() || (
             existing().clientId == request.auth.uid &&
-            existing().status in ['active', 'due'] &&
             incoming().status == 'pending_verification' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'serviceName', 'amount', 'billingCycle', 'details'])
           )
         );
       allow delete: if isValidId(subscriptionId) && isAdmin();
@@ -244,7 +249,7 @@ service cloud.firestore {
 
     // 3. Payments
     match /payments/{paymentId} {
-      allow get: if isValidId(paymentId) && isSignedIn() && (existing().clientId == request.auth.uid || isAdmin());
+      allow get: if isValidId(paymentId) && isSignedIn() && (resource == null || existing().clientId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.clientId == request.auth.uid || isAdmin());
       allow create: if isValidId(paymentId) &&
         isSignedIn() &&
@@ -286,7 +291,7 @@ service cloud.firestore {
 
     // 5. Invoices (Immutable Financial Receipts)
     match /invoices/{invoiceId} {
-      allow get: if isValidId(invoiceId) && isSignedIn() && (existing().clientId == request.auth.uid || isAdmin());
+      allow get: if isValidId(invoiceId) && isSignedIn() && (resource == null || existing().clientId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.clientId == request.auth.uid || isAdmin());
       allow create: if isValidId(invoiceId) &&
         isAdmin() &&
@@ -295,15 +300,31 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // 6. Agency Settings (Payment Receiving Accounts & Contact Info)
+    // 6. Agency Settings (Payment Receiving Accounts, Contact Info & ERP Plans)
     match /settings/{settingId} {
-      allow get: if settingId == 'paymentAccounts' && isSignedIn();
+      allow get: if (settingId == 'paymentAccounts' && isSignedIn()) || settingId == 'erpPlans';
       allow list: if false;
-      allow create, update: if settingId == 'paymentAccounts' &&
+      allow create, update: if (
+        settingId == 'paymentAccounts' &&
         isAdmin() &&
         isValidPaymentAccountsSetting(incoming()) &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time
+      ) || (
+        settingId == 'erpPlans' &&
+        isAdmin()
+      );
       allow delete: if false;
+    }
+
+    // 7. Incoming MFS SMS Inbox (Written by Android OTP/SMS Forwarder Webhook)
+    match /smsInbox/{trxId} {
+      allow get: if isValidId(trxId) && isSignedIn();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(trxId) && (
+        isAdmin() ||
+        incoming().secret == 'hts_sms_verify_2026'
+      );
+      allow delete: if isAdmin();
     }
   }
 }
