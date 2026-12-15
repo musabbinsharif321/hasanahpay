@@ -1,12 +1,15 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Check,
+  Clock,
   Copy,
   Loader2,
+  Lock,
   Send,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
@@ -86,6 +89,17 @@ function CheckoutSheetContent({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(15 * 60);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+  const ss = String(secondsLeft % 60).padStart(2, '0');
 
   const activeSub = subscription ?? payableSubscriptions[0] ?? null;
   const activeMethodMeta =
@@ -228,24 +242,32 @@ function CheckoutSheetContent({
           <div className="h-1.5 w-10 rounded-full bg-slate-300 dark:bg-slate-700" />
         </div>
 
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5 dark:border-slate-800">
-          <div>
-            <h2
-              id="checkout-sheet-title"
-              className="text-base font-bold text-[#0B2447] dark:text-white"
-            >
-              Gateway Checkout
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Send payment &amp; submit TrxID for instant verification
-            </p>
+        <div className="flex items-center justify-between border-b border-slate-100 bg-gradient-to-r from-[#07172E] via-[#0B2447] to-[#13386B] px-5 py-4 text-white sm:rounded-t-3xl">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 border border-white/15">
+              <ShieldCheck className="h-5 w-5 text-[#E5A93B]" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 id="checkout-sheet-title" className="text-sm sm:text-base font-bold text-white">
+                  Hasanah Pay Checkout
+                </h2>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-400/25">
+                  <Lock className="h-2.5 w-2.5" /> SSL
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 flex items-center gap-1.5 mt-0.5">
+                <Clock className="h-3 w-3 text-[#E5A93B]" />
+                <span>Session {mm}:{ss} · Instant SMS Auto-Verify</span>
+              </p>
+            </div>
           </div>
           <button
             type="button"
             disabled={submitting}
             onClick={onClose}
             aria-label="Close checkout"
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800"
+            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-300 transition hover:bg-white/10 hover:text-white disabled:opacity-50"
           >
             <X className="h-5 w-5" />
           </button>
@@ -282,16 +304,36 @@ function CheckoutSheetContent({
 
               <div className="flex items-center justify-between rounded-2xl border border-[#0B2447]/15 bg-slate-50 px-4 py-3.5 dark:border-slate-800 dark:bg-slate-900/70">
                 <div className="min-w-0 pr-3">
-                  <p className="truncate text-sm font-semibold text-[#0B2447] dark:text-white">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#1D6E8C] dark:text-[#38BDF8]">
+                    {userProfile.companyName} · {userProfile.clientCode || 'Client'}
+                  </p>
+                  <p className="truncate text-sm font-bold text-[#0B2447] dark:text-white mt-0.5">
                     {activeSub.serviceName}
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {activeSub.billingCycle === 'yearly' ? 'Yearly Plan' : 'Monthly Plan'}
+                    {activeSub.billingCycle === 'lifetime'
+                      ? 'Lifetime License'
+                      : activeSub.billingCycle === 'yearly'
+                        ? 'Yearly Plan'
+                        : 'Monthly Plan'}
                   </p>
                 </div>
-                <p className="font-mono-tabular text-lg font-bold text-[#0B2447] dark:text-[#E5A93B] whitespace-nowrap shrink-0">
-                  {formatBDT(activeSub.amount)}
-                </p>
+                <div className="text-right shrink-0">
+                  <p className="text-[10px] font-semibold text-slate-400 uppercase">Payable</p>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(String(activeSub.amount), 'Amount')}
+                    title="Click to copy exact amount"
+                    className="inline-flex items-center gap-1.5 font-mono-tabular text-lg font-bold text-[#0B2447] dark:text-[#E5A93B] whitespace-nowrap"
+                  >
+                    <span>{formatBDT(activeSub.amount)}</span>
+                    {copiedField === 'Amount' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div>

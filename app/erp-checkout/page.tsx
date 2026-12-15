@@ -17,7 +17,7 @@ import {
   Timestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { CheckCircle2, Loader2 } from 'lucide-react';
+import { CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
 import { auth, db } from '@/lib/firebase';
 import {
   DEFAULT_PAYMENT_ACCOUNTS,
@@ -193,11 +193,25 @@ function ErpCheckoutInner() {
       () => {}
     );
 
+    const subId = subscription?.id;
+    const unsubSub = subId
+      ? onSnapshot(
+          doc(db, 'subscriptions', subId),
+          (snap) => {
+            if (snap.exists()) {
+              setSubscription(snap.data() as Subscription);
+            }
+          },
+          () => {}
+        )
+      : () => {};
+
     return () => {
       cancelled = true;
       unsubAcc();
+      unsubSub();
     };
-  }, [shopId, shopName, clientName, emailParam, phoneParam, cycleParam, amountParam, serviceNameParam]);
+  }, [shopId, shopName, clientName, emailParam, phoneParam, cycleParam, amountParam, serviceNameParam, subscription?.id]);
 
   if (error) {
     return (
@@ -219,23 +233,76 @@ function ErpCheckoutInner() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-gradient-to-br from-[#07172E] via-[#0B2447] to-[#11395E] flex flex-col items-center justify-center p-4">
+      <div className="mb-4 flex items-center gap-2 text-xs font-semibold text-amber-200/90">
+        <ShieldCheck className="h-4 w-4 text-[#E5A93B]" />
+        <span>Hasanah Pay Secure Gateway · Verified Merchant: {shopName}</span>
+      </div>
+
       {!sheetOpen && (
-        <div className="max-w-md w-full rounded-3xl bg-white p-6 text-center shadow-xl border border-slate-200 space-y-3">
-          <CheckCircle2 className="h-12 w-12 text-emerald-600 mx-auto" />
-          <h2 className="text-lg font-bold text-[#0B2447]">
-            {submittedDone ? 'Payment Submitted!' : 'Checkout Closed'}
-          </h2>
-          <p className="text-xs text-slate-600">
-            You can close this tab and return to your {shopName} ERP.
-          </p>
-          <div className="flex justify-center gap-2 pt-2">
+        <div className="max-w-md w-full rounded-3xl bg-white p-6 text-center shadow-2xl border border-slate-200 space-y-4">
+          {subscription.status === 'active' ? (
+            <CheckCircle2 className="h-14 w-14 text-emerald-600 mx-auto" />
+          ) : submittedDone ? (
+            <Loader2 className="h-12 w-12 animate-spin text-amber-500 mx-auto" />
+          ) : (
+            <CheckCircle2 className="h-12 w-12 text-slate-400 mx-auto" />
+          )}
+
+          <div>
+            <h2 className="text-lg font-bold text-[#0B2447]">
+              {subscription.status === 'active'
+                ? 'Payment Verified & Activated!'
+                : submittedDone
+                  ? 'Verifying Payment...'
+                  : 'Checkout Closed'}
+            </h2>
+            <p className="text-xs text-slate-600 mt-1">
+              {subscription.status === 'active'
+                ? `Your ${subscription.serviceName} is now Active! You can return to ${shopName} ERP.`
+                : submittedDone
+                  ? 'Waiting for instant SMS auto-verification or admin approval. Keep this tab open or return to your ERP.'
+                  : `You can re-open the gateway or return to your ${shopName} ERP.`}
+            </p>
+          </div>
+
+          {submittedDone && (
+            <div className="rounded-2xl bg-slate-50 border border-slate-100 p-3.5 text-left text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">1. Payment Submitted</span>
+                <span className="font-bold text-emerald-600">✓ Done</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">2. SMS / Admin Verification</span>
+                <span className={subscription.status === 'active' ? 'font-bold text-emerald-600' : 'font-bold text-amber-600'}>
+                  {subscription.status === 'active' ? '✓ Verified' : '⏳ Checking...'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-600">3. Plan &amp; Invoice Ready</span>
+                <span className={subscription.status === 'active' ? 'font-bold text-emerald-600' : 'font-bold text-slate-400'}>
+                  {subscription.status === 'active' ? '✓ Active' : 'Pending'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-center gap-2 pt-1">
+            {subscription.status !== 'active' && (
+              <button
+                type="button"
+                onClick={() => setSheetOpen(true)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-[#0B2447] text-xs font-bold hover:bg-slate-50"
+              >
+                Re-open Gateway
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setSheetOpen(true)}
-              className="px-4 py-2 rounded-xl bg-[#0B2447] text-white text-xs font-bold"
+              onClick={() => window.close()}
+              className="px-4 py-2.5 rounded-xl bg-[#0B2447] text-white text-xs font-bold hover:bg-[#13386B]"
             >
-              Re-open Gateway
+              Return to ERP
             </button>
           </div>
         </div>
