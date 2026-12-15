@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  signOut,
 } from 'firebase/auth';
 import {
   doc,
@@ -39,6 +40,7 @@ function ErpCheckoutInner() {
   const amountParam = Math.max(1, Number(searchParams.get('amount') || 1500));
   const serviceNameParam =
     searchParams.get('serviceName') || `HTS GHOR ERP - ${cycleParam.toUpperCase()} Plan`;
+  const currentExpiryMs = Number(searchParams.get('currentExpiryMs') || 0);
 
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +65,18 @@ function ErpCheckoutInner() {
         const cleanPhone = phoneParam.length >= 6 ? phoneParam.slice(0, 30) : '01700000000';
 
         let fbUser = auth.currentUser;
+        if (fbUser) {
+          try {
+            const curSnap = await getDoc(doc(db, 'users', fbUser.uid));
+            if (!curSnap.exists() || curSnap.data()?.clientCode !== clientCode) {
+              await signOut(auth);
+              fbUser = null;
+            }
+          } catch {
+            await signOut(auth).catch(() => {});
+            fbUser = null;
+          }
+        }
         if (!fbUser) {
           try {
             const cred = await signInWithEmailAndPassword(auth, cleanEmail, hpPass);
@@ -126,6 +140,8 @@ function ErpCheckoutInner() {
         const subId = `sub_erp_${fbUser.uid.slice(0, 12)}`;
         const subRef = doc(db, 'subscriptions', subId);
         const subSnap = await getDoc(subRef);
+        const initialDue =
+          currentExpiryMs > Date.now() ? new Date(currentExpiryMs) : new Date();
         const subObj: Subscription = {
           id: subId,
           clientId: fbUser.uid,
@@ -135,7 +151,7 @@ function ErpCheckoutInner() {
           billingCycle: cycleParam,
           nextDueDate: subSnap.exists()
             ? (subSnap.data().nextDueDate as Timestamp)
-            : Timestamp.fromDate(new Date()),
+            : Timestamp.fromDate(initialDue),
           status: 'pending_verification',
           details: `${shopName} ERP`,
         };

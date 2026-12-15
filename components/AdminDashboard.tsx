@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowLeft,
   Building2,
   Check,
   CheckCircle2,
@@ -12,7 +13,9 @@ import {
   Fingerprint,
   Loader2,
   LogOut,
+  Pencil,
   Plus,
+  Printer,
   Receipt,
   RotateCcw,
   Save,
@@ -99,6 +102,24 @@ export function AdminDashboard({ userProfile }: { userProfile: UserProfile }) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [smsInboxList, setSmsInboxList] = useState<SmsInboxItem[]>([]);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [selectedClientProfile, setSelectedClientProfile] = useState<UserProfile | null>(null);
+  const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
+  const [editingClientOpen, setEditingClientOpen] = useState(false);
+  const [editClientName, setEditClientName] = useState('');
+  const [editClientCompany, setEditClientCompany] = useState('');
+  const [editClientPhone, setEditClientPhone] = useState('');
+  const [editClientEmail, setEditClientEmail] = useState('');
+  const [savingClientEdit, setSavingClientEdit] = useState(false);
+
+  // Manual Payment & Invoice Modal
+  const [manualInvOpen, setManualInvOpen] = useState(false);
+  const [manualSubId, setManualSubId] = useState('');
+  const [manualServiceName, setManualServiceName] = useState('');
+  const [manualAmount, setManualAmount] = useState('');
+  const [manualMethod, setManualMethod] = useState<'bkash' | 'nagad' | 'rocket' | 'upay' | 'bank'>('bank');
+  const [manualTrxId, setManualTrxId] = useState('');
+  const [manualSender, setManualSender] = useState('');
+  const [savingManualInv, setSavingManualInv] = useState(false);
   const autoApprovingRef = useRef<Set<string>>(new Set());
   const [accountsForm, setAccountsForm] =
     useState<PaymentAccountsSetting>(DEFAULT_PAYMENT_ACCOUNTS);
@@ -891,6 +912,227 @@ Agency Support Contact:
     }
   };
 
+  const handleDeleteClient = async (client: UserProfile) => {
+    if (deletingClientId) return;
+    if (
+      !window.confirm(
+        `Delete client "${client.name}" (${client.companyName})? This will remove their profile, subscriptions, payments, and invoices.`
+      )
+    ) {
+      return;
+    }
+    setDeletingClientId(client.uid);
+    try {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'users', client.uid));
+      if (client.clientCode) {
+        batch.delete(doc(db, 'clientIds', client.clientCode));
+      }
+      for (const s of subscriptions.filter((sub) => sub.clientId === client.uid)) {
+        batch.delete(doc(db, 'subscriptions', s.id));
+      }
+      for (const p of payments.filter((pay) => pay.clientId === client.uid)) {
+        batch.delete(doc(db, 'payments', p.id));
+      }
+      for (const inv of invoices.filter((i) => i.clientId === client.uid)) {
+        batch.delete(doc(db, 'invoices', inv.id));
+      }
+      await batch.commit();
+      if (selectedClientProfile?.uid === client.uid) {
+        setSelectedClientProfile(null);
+      }
+      showToast(`Deleted client "${client.name}"`, 'success');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to delete client. Check Firestore rules.', 'error');
+    } finally {
+      setDeletingClientId(null);
+    }
+  };
+
+  const handleOpenEditClient = (client: UserProfile) => {
+    setEditClientName(client.name || '');
+    setEditClientCompany(client.companyName || '');
+    setEditClientPhone(client.phone || '');
+    setEditClientEmail(client.email || '');
+    setEditingClientOpen(true);
+  };
+
+  const handleSaveClientEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClientProfile || savingClientEdit) return;
+    setSavingClientEdit(true);
+    try {
+      const updates = {
+        name: editClientName.trim(),
+        companyName: editClientCompany.trim(),
+        phone: editClientPhone.trim(),
+        email: editClientEmail.trim(),
+      };
+      await updateDoc(doc(db, 'users', selectedClientProfile.uid), updates);
+      setSelectedClientProfile((prev) => (prev ? { ...prev, ...updates } : prev));
+      setEditingClientOpen(false);
+      showToast('Client profile updated!', 'success');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to update client profile.', 'error');
+    } finally {
+      setSavingClientEdit(false);
+    }
+  };
+
+  const handleOpenManualInvoice = (client: UserProfile) => {
+    const cSubs = subscriptions.filter((s) => s.clientId === client.uid);
+    const firstSub = cSubs[0] || null;
+    setManualSubId(firstSub?.id || '');
+    setManualServiceName(firstSub?.serviceName || 'HTS GHOR ERP - Subscription');
+    setManualAmount(firstSub ? String(firstSub.amount) : '1500');
+    setManualMethod('bank');
+    setManualTrxId(`MANUAL-${Date.now().toString().slice(-6)}`);
+    setManualSender(client.phone && client.phone.length >= 4 ? client.phone : '01700000000');
+    setManualInvOpen(true);
+  };
+
+  const handleSaveManualInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClientProfile || savingManualInv) return;
+
+    const amt = Number(manualAmount);
+    if (!amt || amt <= 0) {
+      showToast('Enter a valid amount.', 'error');
+      return;
+    }
+
+    const cleanTrx = (manualTrxId.trim() || `MANUAL-${Date.now().toString().slice(-6)}`)
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    const cleanSender = (manualSender.trim() || '01700000000').slice(0, 50);
+    const sub = subscriptions.find((s) => s.id === manualSubId) || null;
+    const subIdToUse = sub?.id || `sub_manual_${selectedClientProfile.uid.slice(0, 12)}`;
+
+    setSavingManualInv(true);
+    try {
+      const paymentId = `pay_man_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const invoiceId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const invoiceNumber = generateNextInvoiceNumber(invoices);
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'payments', paymentId), {
+        id: paymentId,
+        clientId: selectedClientProfile.uid,
+        clientName: selectedClientProfile.name,
+        subscriptionId: subIdToUse,
+        serviceName: manualServiceName.trim() || 'HTS GHOR ERP - Subscription',
+        method: manualMethod,
+        senderNumber: cleanSender,
+        trxId: cleanTrx.length >= 4 ? cleanTrx : `MANUAL-${Date.now().toString().slice(-6)}`,
+        amount: amt,
+        status: 'approved',
+        submittedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'invoices', invoiceId), {
+        id: invoiceId,
+        invoiceNumber,
+        paymentId,
+        clientId: selectedClientProfile.uid,
+        clientName: selectedClientProfile.name,
+        serviceName: manualServiceName.trim() || 'HTS GHOR ERP - Subscription',
+        method: manualMethod,
+        trxId: cleanTrx.length >= 4 ? cleanTrx : `MANUAL-${Date.now().toString().slice(-6)}`,
+        amount: amt,
+        issuedAt: serverTimestamp(),
+      });
+
+      if (sub) {
+        const nextDue = calculateExtendedDueDate(sub.nextDueDate ?? null, sub.billingCycle);
+        batch.update(doc(db, 'subscriptions', sub.id), {
+          status: 'active',
+          nextDueDate: Timestamp.fromDate(nextDue),
+        });
+      }
+
+      await batch.commit();
+      setManualInvOpen(false);
+      showToast(`Issued ${invoiceNumber} for ${selectedClientProfile.name}`, 'success');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to issue manual invoice.', 'error');
+    } finally {
+      setSavingManualInv(false);
+    }
+  };
+
+  const handlePrintClientLedger = (
+    client: UserProfile,
+    cPays: Payment[],
+    cInvs: Invoice[]
+  ) => {
+    const totalPaid = cPays
+      .filter((p) => p.status === 'approved')
+      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+    const rowsHtml = cPays
+      .map((p) => {
+        const inv = cInvs.find((i) => i.paymentId === p.id);
+        return `<tr>
+          <td>${formatTimestampDate(p.submittedAt)}</td>
+          <td>${p.serviceName}${inv ? ` (${inv.invoiceNumber})` : ''}</td>
+          <td>${p.method.toUpperCase()} · ${p.trxId}</td>
+          <td>${p.status.toUpperCase()}</td>
+          <td style="text-align:right;font-weight:700">${formatBDT(p.amount)}</td>
+        </tr>`;
+      })
+      .join('');
+
+    const html = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Client Ledger - ${client.name}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; padding: 32px; color: #0f172a; }
+    .head { display: flex; justify-content: space-between; border-bottom: 2px solid #e2e8f0; padding-bottom: 16px; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: #64748b; font-size: 12px; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 12px; }
+    th { text-align: left; border-bottom: 1px solid #cbd5e1; padding: 10px 8px; color: #475569; text-transform: uppercase; font-size: 11px; }
+    td { border-bottom: 1px solid #f1f5f9; padding: 10px 8px; }
+    .total { margin-top: 18px; text-align: right; font-size: 16px; font-weight: 800; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1>${client.name} — ${client.companyName}</h1>
+      <div class="sub">${client.clientCode || ''} · ${client.phone} · ${client.email}</div>
+    </div>
+    <div style="text-align:right">
+      <strong>Hasanah Pay Client Ledger</strong>
+      <div class="sub">Printed: ${new Date().toLocaleDateString('en-GB')}</div>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Date</th><th>Description / Invoice</th><th>Method &amp; TrxID</th><th>Status</th><th style="text-align:right">Amount</th></tr>
+    </thead>
+    <tbody>
+      ${rowsHtml || '<tr><td colspan="5" style="text-align:center;color:#94a3b8">No ledger entries yet.</td></tr>'}
+    </tbody>
+  </table>
+  <div class="total">Total Approved Paid: ${formatBDT(totalPaid)}</div>
+  <script>window.onload = function(){ window.print(); };</script>
+</body>
+</html>`;
+
+    const win = window.open('', '_blank', 'width=900,height=700');
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+    }
+  };
+
   const handleSeedDemoData = async () => {
     if (seedingDemo) return;
     setSeedingDemo(true);
@@ -1399,71 +1641,160 @@ Agency Support Contact:
               </div>
             )}
 
-            {/* Tab 2: Clients & Subscriptions Manager */}
+            {/* Tab 2: Clients & Subscriptions Manager (List or Dedicated Client Profile View) */}
             {activeTab === 'clients' && (
               <div className="mt-5 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h1 className="text-base font-bold text-[#0B2447] dark:text-white">
-                      Clients &amp; Services
-                    </h1>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Manage active client plans and due dates
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (clients.length > 0 && !selectedExistingClientId) {
-                        setSelectedExistingClientId(clients[0].uid);
-                      }
-                      setAddSheetOpen(true);
-                    }}
-                    className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[#0B2447] px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#13386B] active:scale-[0.97] dark:bg-[#1D6E8C] dark:hover:bg-[#2583A6] whitespace-nowrap shrink-0"
-                  >
-                    <Plus className="h-4 w-4 text-[#E5A93B] dark:text-white" />
-                    <span>Add Client / Service</span>
-                  </button>
-                </div>
+                {selectedClientProfile ? (
+                  (() => {
+                    const liveClient =
+                      clients.find((c) => c.uid === selectedClientProfile.uid) ||
+                      selectedClientProfile;
+                    const cSubs = subscriptions.filter((s) => s.clientId === liveClient.uid);
+                    const cPays = payments.filter((p) => p.clientId === liveClient.uid);
+                    const cInvs = invoices.filter((i) => i.clientId === liveClient.uid);
+                    const totalPaid = cPays
+                      .filter((p) => p.status === 'approved')
+                      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
+                    const pendingTotal = cPays
+                      .filter((p) => p.status === 'pending')
+                      .reduce((sum, p) => sum + Number(p.amount || 0), 0);
 
-                {clients.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#0B162B] dark:text-slate-400">
-                    No clients yet. Tap &ldquo;+ Add Client / Service&rdquo; or seed demo data.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-                    {clients.map((client) => {
-                      const clientSubs = subscriptions.filter((s) => s.clientId === client.uid);
-                      return (
-                        <article
-                          key={client.uid}
-                          className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0B162B]"
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <h3 className="truncate text-sm font-bold text-[#0B2447] dark:text-white">
-                                {client.name}
-                              </h3>
-                              <p className="truncate text-xs font-medium text-[#1D6E8C] dark:text-[#38BDF8]">
-                                {client.companyName}
+                    return (
+                      <div className="space-y-4">
+                        {/* Profile Top Navigation & Actions */}
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedClientProfile(null)}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-[#0B2447] transition hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B162B] dark:text-white dark:hover:bg-slate-800"
+                          >
+                            <ArrowLeft className="h-4 w-4" />
+                            <span>Back to Clients</span>
+                          </button>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenManualInvoice(liveClient)}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                            >
+                              <Receipt className="h-3.5 w-3.5" />
+                              <span>Issue Invoice</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedExistingClientId(liveClient.uid);
+                                setAddSheetOpen(true);
+                              }}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#0B2447] px-3 text-xs font-semibold text-white transition hover:bg-[#13386B] dark:bg-[#1D6E8C]"
+                            >
+                              <Plus className="h-3.5 w-3.5 text-[#E5A93B] dark:text-white" />
+                              <span>Add Service</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditClient(liveClient)}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-[#0B2447] transition hover:bg-slate-50 dark:border-slate-700 dark:bg-[#0B162B] dark:text-white"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-[#1D6E8C]" />
+                              <span>Edit Profile</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintClientLedger(liveClient, cPays, cInvs)}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                              <span>Print Ledger</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingClientId === liveClient.uid}
+                              onClick={() => handleDeleteClient(liveClient)}
+                              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Profile Identity Card */}
+                        <div className="rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B162B]">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h1 className="text-lg font-bold text-[#0B2447] dark:text-white">
+                                  {liveClient.name}
+                                </h1>
+                                {liveClient.clientCode && (
+                                  <span className="rounded-full bg-[#1D6E8C]/10 px-2.5 py-0.5 font-mono-tabular text-xs font-bold text-[#1D6E8C] dark:text-[#38BDF8]">
+                                    {liveClient.clientCode}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-sm font-semibold text-[#1D6E8C] dark:text-[#38BDF8]">
+                                {liveClient.companyName}
                               </p>
-                              <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
-                                {client.phone} · {client.email}
+                              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                                {liveClient.phone} · {liveClient.email}
                               </p>
                             </div>
                           </div>
 
-                          <div className="mt-3 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-                            {clientSubs.length === 0 ? (
-                              <p className="text-xs text-slate-400">No services assigned.</p>
-                            ) : (
-                              clientSubs.map((sub) => (
+                          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                            <div className="rounded-2xl bg-emerald-50/70 p-3 dark:bg-emerald-950/30">
+                              <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                                Total Paid
+                              </p>
+                              <p className="mt-0.5 font-mono-tabular text-base font-bold text-emerald-900 dark:text-white">
+                                {formatBDT(totalPaid)}
+                              </p>
+                            </div>
+                            <div className="rounded-2xl bg-amber-50/70 p-3 dark:bg-amber-950/30">
+                              <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                                Pending
+                              </p>
+                              <p className="mt-0.5 font-mono-tabular text-base font-bold text-amber-900 dark:text-white">
+                                {formatBDT(pendingTotal)}
+                              </p>
+                            </div>
+                            <div className="rounded-2xl bg-slate-50 p-3 dark:bg-slate-900/70">
+                              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                Services
+                              </p>
+                              <p className="mt-0.5 font-mono-tabular text-base font-bold text-[#0B2447] dark:text-white">
+                                {cSubs.length}
+                              </p>
+                            </div>
+                            <div className="rounded-2xl bg-slate-50 p-3 dark:bg-slate-900/70">
+                              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                Invoices
+                              </p>
+                              <p className="mt-0.5 font-mono-tabular text-base font-bold text-[#0B2447] dark:text-white">
+                                {cInvs.length}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Subscriptions */}
+                        <div className="rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B162B]">
+                          <h2 className="mb-3 text-sm font-bold text-[#0B2447] dark:text-white">
+                            Active &amp; Assigned Services ({cSubs.length})
+                          </h2>
+                          {cSubs.length === 0 ? (
+                            <p className="text-xs text-slate-400">No services assigned.</p>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {cSubs.map((sub) => (
                                 <div
                                   key={sub.id}
-                                  className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 p-2.5 dark:bg-slate-900/70"
+                                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 p-3 dark:bg-slate-900/70"
                                 >
                                   <div className="min-w-0">
-                                    <p className="truncate text-xs font-semibold text-[#0B2447] dark:text-white">
+                                    <p className="truncate text-xs font-bold text-[#0B2447] dark:text-white">
                                       {sub.serviceName}
                                     </p>
                                     <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1471,11 +1802,11 @@ Agency Support Contact:
                                       {formatTimestampDate(sub.nextDueDate)}
                                     </p>
                                   </div>
-                                  <div className="flex shrink-0 items-center gap-1">
+                                  <div className="flex items-center gap-1.5">
                                     <button
                                       type="button"
                                       onClick={() => handleOpenEditSub(sub)}
-                                      className="min-h-[32px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-[#1D6E8C] transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-[#38BDF8]"
+                                      className="min-h-[32px] rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-[#1D6E8C] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-[#38BDF8]"
                                     >
                                       Details
                                     </button>
@@ -1483,8 +1814,7 @@ Agency Support Contact:
                                       type="button"
                                       disabled={sub.status === 'pending_verification'}
                                       onClick={() => handleToggleSubStatus(sub)}
-                                      title="Tap to toggle Active / Due status"
-                                      className="min-h-[36px] shrink-0 rounded-lg px-2 py-1 transition hover:bg-white dark:hover:bg-slate-800"
+                                      className="min-h-[36px] rounded-lg px-2 py-1 hover:bg-white dark:hover:bg-slate-800"
                                     >
                                       <SubscriptionStatusIndicator status={sub.status} />
                                     </button>
@@ -1493,7 +1823,7 @@ Agency Support Contact:
                                         type="button"
                                         disabled={!!processingPaymentId}
                                         onClick={() => handleApprovePendingSub(sub)}
-                                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                                       >
                                         <CheckCircle2 className="h-3.5 w-3.5" />
                                         <span>Approve</span>
@@ -1501,13 +1831,205 @@ Agency Support Contact:
                                     )}
                                   </div>
                                 </div>
-                              ))
-                            )}
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Full Client Ledger */}
+                        <div className="rounded-3xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#0B162B]">
+                          <div className="mb-3 flex items-center justify-between">
+                            <h2 className="text-sm font-bold text-[#0B2447] dark:text-white">
+                              Client Ledger &amp; Payment History ({cPays.length})
+                            </h2>
                           </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                          {cPays.length === 0 ? (
+                            <p className="text-xs text-slate-400">No ledger transactions yet.</p>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-xs">
+                                <thead>
+                                  <tr className="border-b border-slate-100 text-[11px] uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                                    <th className="py-2 pr-3">Date</th>
+                                    <th className="py-2 pr-3">Description</th>
+                                    <th className="py-2 pr-3">Method &amp; TrxID</th>
+                                    <th className="py-2 pr-3">Status</th>
+                                    <th className="py-2 pr-3 text-right">Amount</th>
+                                    <th className="py-2 text-right">Invoice</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {cPays.map((pay) => {
+                                    const inv = cInvs.find((i) => i.paymentId === pay.id);
+                                    return (
+                                      <tr key={pay.id}>
+                                        <td className="py-2.5 pr-3 whitespace-nowrap text-slate-500 dark:text-slate-400">
+                                          {formatTimestampDate(pay.submittedAt)}
+                                        </td>
+                                        <td className="py-2.5 pr-3 font-semibold text-[#0B2447] dark:text-white">
+                                          {pay.serviceName}
+                                        </td>
+                                        <td className="py-2.5 pr-3 font-mono-tabular text-[11px] text-slate-600 dark:text-slate-300">
+                                          {pay.method.toUpperCase()} · {pay.trxId}
+                                        </td>
+                                        <td className="py-2.5 pr-3">
+                                          <span
+                                            className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                              pay.status === 'approved'
+                                                ? 'bg-emerald-100 text-emerald-700'
+                                                : pay.status === 'rejected'
+                                                  ? 'bg-rose-100 text-rose-700'
+                                                  : 'bg-amber-100 text-amber-700'
+                                            }`}
+                                          >
+                                            {pay.status}
+                                          </span>
+                                        </td>
+                                        <td className="py-2.5 pr-3 text-right font-mono-tabular font-bold text-[#0B2447] dark:text-white">
+                                          {formatBDT(pay.amount)}
+                                        </td>
+                                        <td className="py-2.5 text-right">
+                                          {inv ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => setActiveInvoice(inv)}
+                                              className="inline-flex items-center gap-1 rounded-lg bg-[#1D6E8C]/10 px-2 py-1 font-mono-tabular text-[11px] font-bold text-[#1D6E8C] hover:bg-[#1D6E8C]/20 dark:text-[#38BDF8]"
+                                            >
+                                              <Receipt className="h-3 w-3" />
+                                              {inv.invoiceNumber}
+                                            </button>
+                                          ) : (
+                                            <span className="text-[11px] text-slate-400">—</span>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <h1 className="text-base font-bold text-[#0B2447] dark:text-white">
+                          Clients &amp; Services
+                        </h1>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Tap any client to open their full profile, edit details, or view ledger
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (clients.length > 0 && !selectedExistingClientId) {
+                            setSelectedExistingClientId(clients[0].uid);
+                          }
+                          setAddSheetOpen(true);
+                        }}
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[#0B2447] px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-[#13386B] active:scale-[0.97] dark:bg-[#1D6E8C] dark:hover:bg-[#2583A6] whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="h-4 w-4 text-[#E5A93B] dark:text-white" />
+                        <span>Add Client / Service</span>
+                      </button>
+                    </div>
+
+                    {clients.length === 0 ? (
+                      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-500 dark:border-slate-800 dark:bg-[#0B162B] dark:text-slate-400">
+                        No clients yet. Tap &ldquo;+ Add Client / Service&rdquo; or seed demo data.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                        {clients.map((client) => {
+                          const clientSubs = subscriptions.filter((s) => s.clientId === client.uid);
+                          return (
+                            <article
+                              key={client.uid}
+                              onClick={() => setSelectedClientProfile(client)}
+                              className="cursor-pointer rounded-2xl border border-slate-200 bg-white p-4 transition hover:border-[#1D6E8C] dark:border-slate-800 dark:bg-[#0B162B] dark:hover:border-[#38BDF8]"
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <div className="min-w-0 flex-1">
+                                  <h3 className="truncate text-sm font-bold text-[#0B2447] dark:text-white">
+                                    {client.name}
+                                  </h3>
+                                  <p className="truncate text-xs font-medium text-[#1D6E8C] dark:text-[#38BDF8]">
+                                    {client.companyName}
+                                  </p>
+                                  <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">
+                                    {client.phone} · {client.email}
+                                  </p>
+                                </div>
+                                <span className="shrink-0 rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-[#0B2447] dark:bg-slate-800 dark:text-slate-200">
+                                  Open Profile →
+                                </span>
+                              </div>
+
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="mt-3 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800"
+                              >
+                                {clientSubs.length === 0 ? (
+                                  <p className="text-xs text-slate-400">No services assigned.</p>
+                                ) : (
+                                  clientSubs.map((sub) => (
+                                    <div
+                                      key={sub.id}
+                                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 p-2.5 dark:bg-slate-900/70"
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="truncate text-xs font-semibold text-[#0B2447] dark:text-white">
+                                          {sub.serviceName}
+                                        </p>
+                                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                          {formatBDT(sub.amount)} · {sub.billingCycle} · Due{' '}
+                                          {formatTimestampDate(sub.nextDueDate)}
+                                        </p>
+                                      </div>
+                                      <div className="flex shrink-0 items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleOpenEditSub(sub)}
+                                          className="min-h-[32px] rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-[#1D6E8C] transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-[#38BDF8]"
+                                        >
+                                          Details
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={sub.status === 'pending_verification'}
+                                          onClick={() => handleToggleSubStatus(sub)}
+                                          title="Tap to toggle Active / Due status"
+                                          className="min-h-[36px] shrink-0 rounded-lg px-2 py-1 transition hover:bg-white dark:hover:bg-slate-800"
+                                        >
+                                          <SubscriptionStatusIndicator status={sub.status} />
+                                        </button>
+                                        {sub.status === 'pending_verification' && (
+                                          <button
+                                            type="button"
+                                            disabled={!!processingPaymentId}
+                                            onClick={() => handleApprovePendingSub(sub)}
+                                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                          >
+                                            <CheckCircle2 className="h-3.5 w-3.5" />
+                                            <span>Approve</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -2463,6 +2985,233 @@ Agency Support Contact:
                   ) : (
                     <span>Save Details &amp; Agreement</span>
                   )}
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Manual Payment & Issue Invoice Modal */}
+      <AnimatePresence>
+        {manualInvOpen && selectedClientProfile && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#0B162B]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+                <div>
+                  <h2 className="text-base font-bold text-[#0B2447] dark:text-white">
+                    Manual Payment &amp; Issue Invoice
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    For {selectedClientProfile.name} ({selectedClientProfile.companyName})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setManualInvOpen(false)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <form onSubmit={handleSaveManualInvoice} className="mt-4 space-y-3">
+                {subscriptions.filter((s) => s.clientId === selectedClientProfile.uid).length > 0 && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Subscription (auto-extends due date)
+                    </label>
+                    <select
+                      value={manualSubId}
+                      onChange={(e) => {
+                        const chosen = subscriptions.find((s) => s.id === e.target.value);
+                        setManualSubId(e.target.value);
+                        if (chosen) {
+                          setManualServiceName(chosen.serviceName);
+                          setManualAmount(String(chosen.amount));
+                        }
+                      }}
+                      className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    >
+                      {subscriptions
+                        .filter((s) => s.clientId === selectedClientProfile.uid)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.serviceName} ({formatBDT(s.amount)})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Service / Plan Description
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={manualServiceName}
+                    onChange={(e) => setManualServiceName(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Amount (BDT)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={manualAmount}
+                      onChange={(e) => setManualAmount(e.target.value)}
+                      className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-bold text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Payment Method
+                    </label>
+                    <select
+                      value={manualMethod}
+                      onChange={(e) =>
+                        setManualMethod(
+                          e.target.value as 'bkash' | 'nagad' | 'rocket' | 'upay' | 'bank'
+                        )
+                      }
+                      className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    >
+                      <option value="bank">Cash / Bank Transfer</option>
+                      <option value="bkash">bKash</option>
+                      <option value="nagad">Nagad</option>
+                      <option value="rocket">Rocket</option>
+                      <option value="upay">Upay</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      TrxID / Reference
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualTrxId}
+                      onChange={(e) => setManualTrxId(e.target.value)}
+                      className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono-tabular text-xs text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Sender / Contact No
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={manualSender}
+                      onChange={(e) => setManualSender(e.target.value)}
+                      className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-mono-tabular text-xs text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingManualInv}
+                  className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>{savingManualInv ? 'Issuing Invoice...' : 'Confirm & Issue Invoice'}</span>
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Edit Client Profile Modal */}
+      <AnimatePresence>
+        {editingClientOpen && selectedClientProfile && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-[#0B162B]"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+                <h2 className="text-base font-bold text-[#0B2447] dark:text-white">
+                  Edit Client Profile
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setEditingClientOpen(false)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <form onSubmit={handleSaveClientEdit} className="mt-4 space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Client Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editClientName}
+                    onChange={(e) => setEditClientName(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Company / Shop Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editClientCompany}
+                    onChange={(e) => setEditClientCompany(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Phone
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editClientPhone}
+                    onChange={(e) => setEditClientPhone(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={editClientEmail}
+                    onChange={(e) => setEditClientEmail(e.target.value)}
+                    className="mt-1 h-11 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-[#1D6E8C] focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingClientEdit}
+                  className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#0B2447] text-xs font-semibold text-white transition hover:bg-[#13386B] disabled:opacity-50 dark:bg-[#1D6E8C]"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>{savingClientEdit ? 'Saving...' : 'Save Changes'}</span>
                 </button>
               </form>
             </motion.div>
