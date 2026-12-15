@@ -912,6 +912,23 @@ Agency Support Contact:
     }
   };
 
+  const handleRejectPendingSub = async (sub: Subscription) => {
+    const pendingPay = pendingPayments.find((p) => p.subscriptionId === sub.id);
+    if (pendingPay) {
+      await handleRejectPayment(pendingPay);
+      return;
+    }
+    try {
+      await updateDoc(doc(db, 'subscriptions', sub.id), {
+        status: 'due',
+      });
+      showToast(`${sub.clientName} — Pending request cancelled.`, 'info');
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to cancel pending subscription.', 'error');
+    }
+  };
+
   const handleDeleteClient = async (client: UserProfile) => {
     if (deletingClientId) return;
     if (
@@ -1819,15 +1836,26 @@ Agency Support Contact:
                                       <SubscriptionStatusIndicator status={sub.status} />
                                     </button>
                                     {sub.status === 'pending_verification' && (
-                                      <button
-                                        type="button"
-                                        disabled={!!processingPaymentId}
-                                        onClick={() => handleApprovePendingSub(sub)}
-                                        className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                                      >
-                                        <CheckCircle2 className="h-3.5 w-3.5" />
-                                        <span>Approve</span>
-                                      </button>
+                                      <div className="flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={!!processingPaymentId}
+                                          onClick={() => handleRejectPendingSub(sub)}
+                                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300"
+                                        >
+                                          <XCircle className="h-3.5 w-3.5" />
+                                          <span>Cancel</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={!!processingPaymentId}
+                                          onClick={() => handleApprovePendingSub(sub)}
+                                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                        >
+                                          <CheckCircle2 className="h-3.5 w-3.5" />
+                                          <span>Approve</span>
+                                        </button>
+                                      </div>
                                     )}
                                   </div>
                                 </div>
@@ -2009,15 +2037,26 @@ Agency Support Contact:
                                           <SubscriptionStatusIndicator status={sub.status} />
                                         </button>
                                         {sub.status === 'pending_verification' && (
-                                          <button
-                                            type="button"
-                                            disabled={!!processingPaymentId}
-                                            onClick={() => handleApprovePendingSub(sub)}
-                                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                                          >
-                                            <CheckCircle2 className="h-3.5 w-3.5" />
-                                            <span>Approve</span>
-                                          </button>
+                                          <div className="flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              disabled={!!processingPaymentId}
+                                              onClick={() => handleRejectPendingSub(sub)}
+                                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300"
+                                            >
+                                              <XCircle className="h-3.5 w-3.5" />
+                                              <span>Cancel</span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={!!processingPaymentId}
+                                              onClick={() => handleApprovePendingSub(sub)}
+                                              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                                            >
+                                              <CheckCircle2 className="h-3.5 w-3.5" />
+                                              <span>Approve</span>
+                                            </button>
+                                          </div>
                                         )}
                                       </div>
                                     </div>
