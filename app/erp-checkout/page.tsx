@@ -136,10 +136,18 @@ function ErpCheckoutInner() {
           profileData = userSnap.data() as UserProfile;
         }
 
-        // Ensure Subscription record exists/updates for this checkout
+        // Prepare Subscription record in state (persisted to Firestore only when payment is submitted)
         const subId = `sub_erp_${fbUser.uid.slice(0, 12)}`;
         const subRef = doc(db, 'subscriptions', subId);
-        const subSnap = await getDoc(subRef);
+        let existingSubData: Partial<Subscription> | null = null;
+        try {
+          const subSnap = await getDoc(subRef);
+          if (subSnap.exists()) {
+            existingSubData = subSnap.data() as Subscription;
+          }
+        } catch {
+          existingSubData = null;
+        }
         const initialDue =
           currentExpiryMs > Date.now() ? new Date(currentExpiryMs) : new Date();
         const subObj: Subscription = {
@@ -149,24 +157,12 @@ function ErpCheckoutInner() {
           serviceName: serviceNameParam,
           amount: amountParam,
           billingCycle: cycleParam,
-          nextDueDate: subSnap.exists()
-            ? (subSnap.data().nextDueDate as Timestamp)
+          nextDueDate: existingSubData?.nextDueDate
+            ? (existingSubData.nextDueDate as Timestamp)
             : Timestamp.fromDate(initialDue),
-          status: 'pending_verification',
+          status: existingSubData?.status || 'due',
           details: `${shopName} ERP`,
         };
-
-        if (subSnap.exists()) {
-          await updateDoc(subRef, {
-            serviceName: serviceNameParam,
-            amount: amountParam,
-            billingCycle: cycleParam,
-            status: 'pending_verification',
-            details: `${shopName} ERP`,
-          });
-        } else {
-          await setDoc(subRef, subObj);
-        }
 
         if (!cancelled) {
           setUserProfile(profileData);
@@ -310,9 +306,9 @@ function ErpCheckoutInner() {
 
       <GatewayCheckoutSheet
         open={sheetOpen}
+        onSubmitted={() => setSubmittedDone(true)}
         onClose={() => {
           setSheetOpen(false);
-          setSubmittedDone(true);
         }}
         subscription={subscription}
         payableSubscriptions={[subscription]}

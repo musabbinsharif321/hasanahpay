@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
 import {
   DEFAULT_PAYMENT_ACCOUNTS,
@@ -34,6 +34,7 @@ interface GatewayCheckoutSheetProps {
   userProfile: UserProfile;
   paymentAccounts: PaymentAccountsSetting;
   onSelectSubscription?: (sub: Subscription) => void;
+  onSubmitted?: () => void;
 }
 
 function CheckoutSheetContent({
@@ -43,6 +44,7 @@ function CheckoutSheetContent({
   userProfile,
   paymentAccounts,
   onSelectSubscription,
+  onSubmitted,
 }: Omit<GatewayCheckoutSheetProps, 'open'>) {
   const { showToast } = useToast();
   const accounts = paymentAccounts || DEFAULT_PAYMENT_ACCOUNTS;
@@ -177,6 +179,28 @@ function CheckoutSheetContent({
           ? `${activeBank.bankName.split(' ')[0]} · ${cleanSender}`.slice(0, 50)
           : cleanSender.slice(0, 50);
 
+      let subExists = false;
+      try {
+        const subSnap = await getDoc(subRef);
+        subExists = subSnap.exists();
+      } catch {
+        subExists = false;
+      }
+
+      if (!subExists) {
+        await setDoc(subRef, {
+          id: activeSub.id,
+          clientId: userProfile.uid,
+          clientName: userProfile.name,
+          serviceName: activeSub.serviceName,
+          amount: activeSub.amount,
+          billingCycle: activeSub.billingCycle,
+          nextDueDate: activeSub.nextDueDate,
+          status: 'pending_verification',
+          details: activeSub.details || '',
+        });
+      }
+
       const batch = writeBatch(db);
       batch.set(trxLockRef, {
         trxId: cleanTrxId,
@@ -184,6 +208,16 @@ function CheckoutSheetContent({
         paymentId,
         createdAt: serverTimestamp(),
       });
+
+      if (subExists) {
+        batch.update(subRef, {
+          status: 'pending_verification',
+          serviceName: activeSub.serviceName,
+          amount: activeSub.amount,
+          billingCycle: activeSub.billingCycle,
+          details: activeSub.details || '',
+        });
+      }
 
       batch.set(paymentRef, {
         id: paymentId,
@@ -199,12 +233,9 @@ function CheckoutSheetContent({
         submittedAt: serverTimestamp(),
       });
 
-      batch.update(subRef, {
-        status: 'pending_verification',
-      });
-
       await batch.commit();
       showToast('Payment submitted! Waiting for admin verification.', 'success');
+      onSubmitted?.();
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';

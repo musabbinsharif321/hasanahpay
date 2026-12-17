@@ -1005,7 +1005,7 @@ Agency Support Contact:
     setManualServiceName(firstSub?.serviceName || 'HTS GHOR ERP - Subscription');
     setManualAmount(firstSub ? String(firstSub.amount) : '1500');
     setManualMethod('bank');
-    setManualTrxId(`MANUAL-${Date.now().toString().slice(-6)}`);
+    setManualTrxId('');
     setManualSender(client.phone && client.phone.length >= 4 ? client.phone : '01700000000');
     setManualInvOpen(true);
   };

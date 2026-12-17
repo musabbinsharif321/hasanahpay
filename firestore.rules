@@ -230,7 +230,7 @@ service cloud.firestore {
           ) || (
             isSignedIn() &&
             incoming().clientId == request.auth.uid &&
-            incoming().status == 'pending_verification'
+            incoming().status in ['due', 'pending_verification']
           )
         );
       allow update: if isValidId(subscriptionId) &&
@@ -240,7 +240,7 @@ service cloud.firestore {
         incoming().clientId == existing().clientId && (
           isAdmin() || (
             existing().clientId == request.auth.uid &&
-            incoming().status == 'pending_verification' &&
+            incoming().status in ['due', 'pending_verification'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'serviceName', 'amount', 'billingCycle', 'details'])
           )
         );
@@ -258,8 +258,8 @@ service cloud.firestore {
           isAdmin() || (
             incoming().clientId == request.auth.uid &&
             incoming().status == 'pending' &&
-            exists(/databases/$(database)/documents/subscriptions/$(incoming().subscriptionId)) &&
-            get(/databases/$(database)/documents/subscriptions/$(incoming().subscriptionId)).data.clientId == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/subscriptions/$(incoming().subscriptionId)) &&
+            getAfter(/databases/$(database)/documents/subscriptions/$(incoming().subscriptionId)).data.clientId == request.auth.uid &&
             existsAfter(/databases/$(database)/documents/trxIds/$(incoming().trxId))
           )
         );
